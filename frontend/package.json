@@ -1,0 +1,9 @@
+{
+  "name": "gymtracker-frontend-build",
+  "private": true,
+  "description": "Build tools only: precompiles static/app.js (JSX) and Tailwind CSS. Run: python build_frontend.py",
+  "devDependencies": {
+    "esbuild": "0.25.0",
+    "tailwindcss": "3.4.17"
+  }
+}

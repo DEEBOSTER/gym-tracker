@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gymtracker-v88';
+const CACHE_NAME = 'gymtracker-v89';
 const ASSETS_TO_CACHE = [
   '/static/icon.svg',
   '/static/app-icon.png',

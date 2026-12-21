@@ -111,6 +111,7 @@ from database import (
     upsert_health_metrics, get_health_metrics_for_date, get_health_history
 )
 from init_db import seed_exercises, seed_sample_history_if_empty, seed_real_user_history
+import backup
 from models import (
     ExerciseResponse, ExerciseCreate,
     WorkoutStart, WorkoutFinish,
@@ -155,6 +156,9 @@ def _background_sync_telegram():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # On Render the disk is reset on every deploy: bring back the latest backup from Telegram first
+    print(f"[Backup] Startup restore: {backup.restore_from_telegram()}")
+
     # Auto-initialize database and pre-seed on launch
     try:
         init_database()
@@ -167,7 +171,13 @@ async def lifespan(app: FastAPI):
     # Start Telegram sync non-blockingly
     threading.Thread(target=_background_sync_telegram, daemon=True).start()
 
+    backup.send_backup_async("запуск сервера")  # no-op if nothing changed since the restored backup
+    backup.start_periodic_backups()
+
     yield
+
+    # Render stops the old instance on every deploy: save the latest state before it goes away
+    backup.send_backup("остановка сервера")
 
 app = FastAPI(
     title="GymTracker PWA API",
@@ -183,6 +193,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def backup_after_writes(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/build/") and response.status_code == 200:
+        # File names carry a content hash, so they can be cached forever
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    if (request.method in ("POST", "PUT", "DELETE", "PATCH")
+            and request.url.path.startswith("/api/")
+            and response.status_code < 400):
+        backup.schedule_backup_after_change()
+    return response
 
 # --- EXERCISES ENDPOINTS ---
 
@@ -5499,25 +5522,75 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
+_frontend_build_cache = {"key": None, "build": None}
+
+
+def _frontend_source_hashes():
+    """Must match build_frontend.py's source_hashes()."""
+    import hashlib
+    import re as _re
+    with open(os.path.join(STATIC_DIR, "app.js"), "rb") as f:
+        app_js = f.read()
+    with open(os.path.join(STATIC_DIR, "index.html"), "rb") as f:
+        index_html = _re.sub(rb"\?v=\d+", b"", f.read())
+    return hashlib.sha256(app_js).hexdigest(), hashlib.sha256(app_js + b"\0" + index_html).hexdigest()
+
+
+def _current_frontend_build() -> Optional[dict]:
+    """The prebuilt JS/CSS from build_frontend.py, but only if they match the current sources."""
+    paths = [os.path.join(STATIC_DIR, p) for p in ("app.js", "index.html", os.path.join("build", "build.json"))]
+    try:
+        key = tuple(os.path.getmtime(p) for p in paths)
+    except OSError:
+        return None
+    if _frontend_build_cache["key"] == key:
+        return _frontend_build_cache["build"]
+    build = None
+    try:
+        with open(paths[2], "r", encoding="utf-8") as f:
+            info = json.load(f)
+        js_sha, css_sha = _frontend_source_hashes()
+        files_exist = all(os.path.exists(os.path.join(STATIC_DIR, "build", info[k])) for k in ("js", "css"))
+        if files_exist and info.get("app_js_sha256") == js_sha:
+            build = {"js": info["js"], "css": info["css"] if info.get("css_sources_sha256") == css_sha else None}
+        elif files_exist:
+            print("[Frontend] build is stale (app.js changed): run `python build_frontend.py`. Using in-browser Babel.")
+    except Exception as e:
+        print(f"[Frontend] no usable build ({e}), using in-browser Babel")
+    _frontend_build_cache.update(key=key, build=build)
+    return build
+
+
+def _render_index_html(auth: Optional[str]) -> str:
+    import re as _re
+    with open(os.path.join(STATIC_DIR, "index.html"), "r", encoding="utf-8") as f:
+        page = f.read()
+    build = _current_frontend_build()
+    if build:
+        page = _re.sub(r"<!-- BUILD:BABEL -->.*?<!-- /BUILD:BABEL -->", "", page, count=1, flags=_re.S)
+        page = _re.sub(r"<!-- BUILD:APP -->.*?<!-- /BUILD:APP -->",
+                       f'<script src="/static/build/{build["js"]}"></script>', page, count=1, flags=_re.S)
+        if build["css"]:
+            page = _re.sub(r"<!-- BUILD:TAILWIND-CDN -->.*?<!-- /BUILD:TAILWIND-CDN -->",
+                           f'<link rel="stylesheet" href="/static/build/{build["css"]}">', page, count=1, flags=_re.S)
+    if auth and verify_session_token(auth):
+        # iOS reads the manifest once, at page load: link the personal one (start_url carries the token)
+        # right in the HTML so "Add to Home Screen" creates an app that is already signed in.
+        personal = "/manifest.json?auth=" + urllib.parse.quote(auth, safe="")
+        page = page.replace('<link rel="manifest" href="/manifest.json">', f'<link rel="manifest" href="{personal}">', 1)
+    return page
+
+
 @app.get("/")
 def serve_index(auth: Optional[str] = None):
-    index_path = os.path.join(STATIC_DIR, "index.html")
+    from fastapi.responses import HTMLResponse
     no_cache = {
         "Cache-Control": "no-cache, no-store, must-revalidate",
         "Pragma": "no-cache",
         "Expires": "0"
     }
-    if os.path.exists(index_path):
-        if auth and verify_session_token(auth):
-            # iOS reads the manifest once, at page load: link the personal one (start_url carries the token)
-            # right in the HTML so "Add to Home Screen" creates an app that is already signed in.
-            from fastapi.responses import HTMLResponse
-            with open(index_path, "r", encoding="utf-8") as f:
-                page = f.read()
-            personal = "/manifest.json?auth=" + urllib.parse.quote(auth, safe="")
-            page = page.replace('<link rel="manifest" href="/manifest.json">', f'<link rel="manifest" href="{personal}">', 1)
-            return HTMLResponse(page, headers=no_cache)
-        return FileResponse(index_path, headers=no_cache)
+    if os.path.exists(os.path.join(STATIC_DIR, "index.html")):
+        return HTMLResponse(_render_index_html(auth), headers=no_cache)
     return {"message": "GymTracker PWA Backend Running"}
 
 @app.get("/manifest.json")

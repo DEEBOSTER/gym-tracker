@@ -9,3 +9,4 @@ ngrok.exe
 current_tunnel_url.txt
 mingit/
 *.log
+frontend/node_modules/

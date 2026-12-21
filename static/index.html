@@ -46,7 +46,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 
-  <!-- Tailwind CSS -->
+  <!-- Tailwind CSS (the server swaps this block for the prebuilt CSS from build_frontend.py) -->
+  <!-- BUILD:TAILWIND-CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -83,6 +84,7 @@
       }
     }
   </script>
+  <!-- /BUILD:TAILWIND-CDN -->
 
   <!-- Chart.js -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -91,8 +93,10 @@
   <script src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
 
-  <!-- Babel Standalone for in-browser JSX parsing -->
+  <!-- Babel Standalone for in-browser JSX parsing (fallback only: dropped when a fresh build exists) -->
+  <!-- BUILD:BABEL -->
   <script src="https://cdn.jsdelivr.net/npm/@babel/standalone/babel.min.js"></script>
+  <!-- /BUILD:BABEL -->
 
   <style>
     /* Safe Area Variables for iPhone Notch, Dynamic Island and Home Indicator */
@@ -967,6 +971,8 @@
   </script>
 
   <!-- React App -->
-  <script type="text/babel" src="/static/app.js?v=88"></script>
+  <!-- BUILD:APP -->
+  <script type="text/babel" src="/static/app.js?v=89"></script>
+  <!-- /BUILD:APP -->
 </body>
 </html>
