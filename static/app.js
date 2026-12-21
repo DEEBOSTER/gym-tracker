@@ -139,22 +139,28 @@ function getPersonalAppUrl() {
 }
 
 // Personal link from the bot: /?auth=<token>. Store it and bind this device to that user.
+// The token deliberately stays in the address bar and in the manifest start_url: an iPhone home-screen
+// app gets its own empty storage, so "Add to Home Screen" must capture a URL that still carries the token.
 (function captureAuthTokenFromUrl() {
   try {
     const params = new URLSearchParams(window.location.search);
-    const token = params.get('auth');
-    if (!token) return;
-    const uid = userIdFromAuthToken(token);
-    if (uid) {
-      setAuthToken(token);
+    const urlToken = params.get('auth');
+    const uid = userIdFromAuthToken(urlToken);
+    if (urlToken && uid) {
+      setAuthToken(urlToken);
       localStorage.setItem('gym_tracker_explicit_tg_id', uid);
       localStorage.setItem('gym_tracker_active_tg_id', uid);
       localStorage.setItem('gym_tracker_tg_id', uid);
       localStorage.setItem('gym_tracker_user_id', uid);
     }
-    if (window.history && window.history.replaceState) {
-      window.history.replaceState({}, document.title, window.location.pathname);
+    if (getTelegramInitData()) return;
+    const token = getAuthToken();
+    if (!token) return;
+    if (urlToken !== token && window.history && window.history.replaceState) {
+      window.history.replaceState({}, document.title, window.location.pathname + '?auth=' + encodeURIComponent(token));
     }
+    const manifestLink = document.querySelector('link[rel="manifest"]');
+    if (manifestLink) manifestLink.setAttribute('href', '/manifest.json?auth=' + encodeURIComponent(token));
   } catch (e) {}
 })();
 
@@ -9827,6 +9833,7 @@ function AccountModal({ isOpen, onClose, userProfile, onUserChanged }) {
       localStorage.removeItem('gym_tracker_tg_id');
       localStorage.removeItem('gym_tracker_user_id');
       localStorage.removeItem('gym_tracker_user_name');
+      localStorage.removeItem(AUTH_TOKEN_KEY);
       if (window.history && window.history.replaceState) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }

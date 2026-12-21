@@ -5514,8 +5514,16 @@ def serve_index():
     return {"message": "GymTracker PWA Backend Running"}
 
 @app.get("/manifest.json")
-def serve_manifest():
-    return FileResponse(os.path.join(STATIC_DIR, "manifest.json"), media_type="application/manifest+json")
+def serve_manifest(auth: Optional[str] = None):
+    manifest_path = os.path.join(STATIC_DIR, "manifest.json")
+    if not auth or not verify_session_token(auth):
+        return FileResponse(manifest_path, media_type="application/manifest+json")
+    # Personal manifest: the installed home-screen app starts already signed in
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+    manifest["start_url"] = "/?auth=" + urllib.parse.quote(auth, safe="")
+    manifest["id"] = "/"
+    return JSONResponse(manifest, media_type="application/manifest+json", headers={"Cache-Control": "no-store"})
 
 @app.get("/sw.js")
 def serve_sw():

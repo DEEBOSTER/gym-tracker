@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gymtracker-v86';
+const CACHE_NAME = 'gymtracker-v87';
 const ASSETS_TO_CACHE = [
   '/',
   '/manifest.json',
