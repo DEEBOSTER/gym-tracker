@@ -103,7 +103,8 @@ def seed_exercises():
             if not cursor.fetchone():
                 cursor.execute("INSERT OR IGNORE INTO exercises (name, category) VALUES (?, ?);", ('Жим на плечи в тренажере', 'Плечи'))
             # Ensure Forearm exercises for elbow protection are present
-            for fe_name in ['Сгибания запястий с гантелями на скамье', 'Разгибания запястий с гантелями на скамье']:
+            for fe_name in ['Сгибания запястий с гантелями на скамье', 'Разгибания запястий с гантелями на скамье',
+                            'Обратные сгибания с EZ-грифом', 'Прогулка фермера с гантелями', 'Сгибания Зоттмана с гантелями']:
                 cursor.execute("SELECT id FROM exercises WHERE name = ?;", (fe_name,))
                 if not cursor.fetchone():
                     cursor.execute("INSERT OR IGNORE INTO exercises (name, category) VALUES (?, ?);", (fe_name, 'Предплечья'))
