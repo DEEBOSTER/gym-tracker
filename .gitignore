@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 *.exe
 .env
+bot_token.txt
+ngrok_token.txt
 cloudflared.exe
 ngrok.exe
 current_tunnel_url.txt

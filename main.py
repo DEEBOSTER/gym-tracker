@@ -14,6 +14,25 @@ if hasattr(sys.stdout, 'reconfigure'):
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
+
+def _load_dotenv():
+    """Loads KEY=VALUE pairs from .env next to this file (does not override real env vars)."""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(env_path):
+        return
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key, value = key.strip(), value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+
+
+_load_dotenv()
+
 from fastapi import FastAPI, HTTPException, status, Header, Depends, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -4657,14 +4676,6 @@ def analyze_food_image_with_gemini(image_data: str, hint: str = "", client_api_k
     if os.environ.get("GOOGLE_API_KEY", "").strip():
         keys_to_try.append(os.environ.get("GOOGLE_API_KEY", "").strip())
 
-    try:
-        import base64
-        embedded = base64.b64decode("QVEuQWI4Uk42S05nVWVVNWd6bGRRTXp5OTdaWGxKTnNaWXE3WkNrVUtfU3pSM2dLY3VKQ3c=").decode("utf-8")
-        if embedded not in keys_to_try:
-            keys_to_try.append(embedded)
-    except Exception:
-        pass
-
     if not keys_to_try or not image_data:
         return None
 
@@ -4786,14 +4797,6 @@ def estimate_meal_from_text_with_gemini(text: str, client_api_key: str = "") -> 
         keys_to_try.append(os.environ.get("GEMINI_API_KEY", "").strip())
     if os.environ.get("GOOGLE_API_KEY", "").strip():
         keys_to_try.append(os.environ.get("GOOGLE_API_KEY", "").strip())
-
-    try:
-        import base64
-        embedded = base64.b64decode("QVEuQWI4Uk42S05nVWVVNWd6bGRRTXp5OTdaWGxKTnNaWXE3WkNrVUtfU3pSM2dLY3VKQ3c=").decode("utf-8")
-        if embedded not in keys_to_try:
-            keys_to_try.append(embedded)
-    except Exception:
-        pass
 
     if not keys_to_try or not text:
         return None
