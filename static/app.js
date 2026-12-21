@@ -19,6 +19,14 @@ function getTelegramUser() {
     }
   } catch (e) {}
 
+  // 1b. Server-signed session token (personal link from the bot) defines the user outside Telegram
+  try {
+    const tokenUid = userIdFromAuthToken(getAuthToken());
+    if (tokenUid) {
+      return { id: tokenUid, name: localStorage.getItem('gym_tracker_user_name') || 'Атлет' };
+    }
+  } catch (e) {}
+
   // Detect standalone PWA / iOS WebClip
   const isStandalone = (function() {
     try {
@@ -103,6 +111,65 @@ function getTelegramUser() {
 
   // 5. Default fallback
   return { id: 'tg_591306946', name: 'DEBOOSTER' };
+}
+
+// --- AUTH: signed Telegram initData (inside Telegram) or server-issued session token (PWA / browser) ---
+const AUTH_TOKEN_KEY = 'gym_tracker_auth_token';
+
+function getAuthToken() {
+  try { return localStorage.getItem(AUTH_TOKEN_KEY) || ''; } catch (e) { return ''; }
+}
+
+function setAuthToken(token) {
+  try { if (token) localStorage.setItem(AUTH_TOKEN_KEY, token); } catch (e) {}
+}
+
+function userIdFromAuthToken(token) {
+  const i = (token || '').lastIndexOf('.');
+  return i > 0 ? token.slice(0, i) : '';
+}
+
+function getTelegramInitData() {
+  try { return window.Telegram?.WebApp?.initData || ''; } catch (e) { return ''; }
+}
+
+function getPersonalAppUrl() {
+  const token = getAuthToken();
+  return window.location.origin + '/' + (token ? ('?auth=' + encodeURIComponent(token)) : '');
+}
+
+// Personal link from the bot: /?auth=<token>. Store it and bind this device to that user.
+(function captureAuthTokenFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('auth');
+    if (!token) return;
+    const uid = userIdFromAuthToken(token);
+    if (uid) {
+      setAuthToken(token);
+      localStorage.setItem('gym_tracker_explicit_tg_id', uid);
+      localStorage.setItem('gym_tracker_active_tg_id', uid);
+      localStorage.setItem('gym_tracker_tg_id', uid);
+      localStorage.setItem('gym_tracker_user_id', uid);
+    }
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  } catch (e) {}
+})();
+
+let _authOverlayShown = false;
+function showAuthRequiredOverlay() {
+  if (_authOverlayShown || getTelegramInitData()) return;
+  _authOverlayShown = true;
+  try {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(15,16,19,0.97);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;text-align:center;font-family:system-ui,sans-serif;';
+    el.innerHTML = '<div style="font-size:44px;margin-bottom:16px">🔒</div>' +
+      '<div style="font-size:20px;font-weight:700;margin-bottom:10px">Нужен вход через бота</div>' +
+      '<div style="font-size:14px;color:#a1a1aa;max-width:320px;line-height:1.5">Откройте приложение кнопкой «Тренировки 💪» в Telegram-боте или нажмите /start в боте и откройте ссылку «В браузере (PWA)».</div>';
+    document.body.appendChild(el);
+  } catch (e) {}
 }
 
 // --- LOCAL NUTRITION STORAGE & PERSISTENCE HELPERS ---
@@ -191,6 +258,8 @@ const _origFetch = window.fetch;
 window.fetch = function(input, init = {}) {
   init.headers = init.headers || {};
   const user = getTelegramUser();
+  const initData = getTelegramInitData();
+  const authToken = getAuthToken();
   if (init.headers instanceof Headers) {
     if (!init.headers.has('ngrok-skip-browser-warning')) {
       init.headers.append('ngrok-skip-browser-warning', 'true');
@@ -201,7 +270,19 @@ window.fetch = function(input, init = {}) {
     if (!init.headers.has('X-Telegram-User-Name') && !init.headers.has('x-telegram-user-name')) {
       init.headers.append('X-Telegram-User-Name', encodeURIComponent(user.name || 'Атлет'));
     }
+    if (initData && !init.headers.has('X-Telegram-Init-Data')) {
+      init.headers.append('X-Telegram-Init-Data', initData);
+    }
+    if (authToken && !init.headers.has('X-Auth-Token')) {
+      init.headers.append('X-Auth-Token', authToken);
+    }
   } else {
+    if (initData && !init.headers['X-Telegram-Init-Data']) {
+      init.headers['X-Telegram-Init-Data'] = initData;
+    }
+    if (authToken && !init.headers['X-Auth-Token']) {
+      init.headers['X-Auth-Token'] = authToken;
+    }
     init.headers['ngrok-skip-browser-warning'] = 'true';
     if (!init.headers['X-Telegram-User-Id'] && !init.headers['x-telegram-user-id']) {
       init.headers['X-Telegram-User-Id'] = user.id;
@@ -216,8 +297,22 @@ window.fetch = function(input, init = {}) {
       }
     }
   }
-  return _origFetch(input, init);
+  return _origFetch(input, init).then((res) => {
+    if (res.status === 401) {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (url.includes('/api/')) showAuthRequiredOverlay();
+    }
+    return res;
+  });
 };
+
+// Inside Telegram: fetch a personal session token once, for the PWA link and the Apple Shortcuts webhook.
+if (getTelegramInitData()) {
+  window.fetch('/api/auth/token')
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => { if (data && data.token) setAuthToken(data.token); })
+    .catch(() => {});
+}
 
 const { useState, useEffect, useRef, useMemo, useCallback } = React;
 
@@ -4196,7 +4291,7 @@ function OnlyfitsHealthRingsWidget({ userProfile }) {
   const activePct = Math.min(100, Math.round((metrics.activeKcal / (metrics.activeKcalTarget || 600)) * 100));
 
   const resolvedUid = getResolvedUserId();
-  const shortcutWebhookUrl = `${window.location.origin}/api/health/sync?user_id=${encodeURIComponent(resolvedUid)}`;
+  const shortcutWebhookUrl = `${window.location.origin}/api/health/sync?token=${encodeURIComponent(getAuthToken())}`;
 
   const renderCircle = (pct, color, size = 46, strokeWidth = 4) => {
     const radius = (size - strokeWidth) / 2;
@@ -9670,7 +9765,7 @@ function AccountModal({ isOpen, onClose, userProfile, onUserChanged }) {
     ? currentUser.id.replace('tg_', '') 
     : (currentUser.id.startsWith('u_') ? '' : currentUser.id);
 
-  const personalUrl = window.location.origin + (cleanTgId ? ('/?tg_id=' + cleanTgId) : '');
+  const personalUrl = getPersonalAppUrl();
 
   const handleCopyLink = () => {
     try {
@@ -12742,13 +12837,13 @@ function ProfileScreen({ profile, onUpdateProfile, onRestartOnboarding, onOpenAc
               <input
                 type="text"
                 readOnly
-                value={window.location.origin + '/?tg_id=' + (getTelegramUser().id.startsWith('tg_') ? getTelegramUser().id.replace('tg_', '') : getTelegramUser().id)}
+                value={getPersonalAppUrl()}
                 className="flex-1 bg-[#0f1013] border border-white/10 rounded-xl px-2.5 py-1.5 text-xs font-mono text-zinc-300 select-all focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => {
-                  const url = window.location.origin + '/?tg_id=' + (getTelegramUser().id.startsWith('tg_') ? getTelegramUser().id.replace('tg_', '') : getTelegramUser().id);
+                  const url = getPersonalAppUrl();
                   try {
                     navigator.clipboard.writeText(url);
                     setLinkCopied(true);

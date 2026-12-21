@@ -12,6 +12,9 @@ if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE_DIR)
+from auth import make_session_token_for_chat  # noqa: E402
+
 TOKEN_FILE = os.path.join(BASE_DIR, "bot_token.txt")
 URL_FILE = os.path.join(BASE_DIR, "current_tunnel_url.txt")
 
@@ -76,7 +79,7 @@ def set_bot_commands(token):
     return telegram_api_request(token, "setMyCommands", payload)
 
 def send_welcome_message(token, chat_id, webapp_url):
-    personal_pwa_url = f"{webapp_url.rstrip('/')}/?tg_id={chat_id}"
+    personal_pwa_url = f"{webapp_url.rstrip('/')}/?auth={make_session_token_for_chat(chat_id)}"
     payload = {
         "chat_id": chat_id,
         "text": (

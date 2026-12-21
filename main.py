@@ -42,12 +42,58 @@ import urllib.request
 import urllib.error
 import time
 
+from auth import (
+    auth_required, validate_init_data, user_id_from_telegram_id,
+    make_session_token, make_session_token_for_chat, verify_session_token,
+)
+
+
+def resolve_authenticated_user_id(request: Request) -> Optional[str]:
+    """User id proven by Telegram initData or a server-signed session token; None otherwise."""
+    init_data = request.headers.get("x-telegram-init-data")
+    if init_data:
+        tg_user = validate_init_data(init_data)
+        if tg_user:
+            return user_id_from_telegram_id(tg_user["id"])
+    token = request.headers.get("x-auth-token") or request.query_params.get("token")
+    if token:
+        uid = verify_session_token(token)
+        if uid:
+            return uid
+    return None
+
+
 def get_current_user_id(
+    request: Request,
     x_telegram_user_id: Optional[str] = Header(None)
 ) -> str:
+    uid = resolve_authenticated_user_id(request)
+    if uid:
+        return uid
+    if auth_required():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Требуется вход через Telegram-бота"
+        )
+    # Legacy (AUTH_REQUIRED=0): trust the client-supplied header
     if x_telegram_user_id and str(x_telegram_user_id).strip() and str(x_telegram_user_id).strip() != "null" and str(x_telegram_user_id).strip() != "undefined":
         return str(x_telegram_user_id).strip()
     return "default"
+
+
+def _alias_ids(user_id: str) -> List[str]:
+    """The app historically stored the same Telegram user as both 'tg_123' and '123'."""
+    if user_id.startswith("tg_"):
+        return [user_id, user_id[3:]]
+    return [user_id, f"tg_{user_id}"]
+
+
+def ensure_workout_owner(cursor, workout_id: int, user_id: str):
+    cursor.execute("SELECT user_id FROM workouts WHERE id = ?;", (workout_id,))
+    row = cursor.fetchone()
+    if not row or (auth_required() and row["user_id"] not in _alias_ids(user_id)):
+        raise HTTPException(status_code=404, detail="Тренировка не найдена")
+    return row
 
 def get_current_user_name(
     x_telegram_user_name: Optional[str] = Header(None)
@@ -140,6 +186,12 @@ app.add_middleware(
 
 # --- EXERCISES ENDPOINTS ---
 
+@app.get("/api/auth/token")
+def get_auth_token(user_id: str = Depends(get_current_user_id)):
+    """Personal session token for an already-authenticated user (PWA link, Apple Shortcuts webhook)."""
+    return {"user_id": user_id, "token": make_session_token(user_id)}
+
+
 @app.get("/api/exercises", response_model=List[ExerciseResponse])
 def get_exercises():
     with get_db() as conn:
@@ -149,7 +201,7 @@ def get_exercises():
         return [dict(r) for r in rows]
 
 @app.post("/api/exercises", response_model=ExerciseResponse, status_code=status.HTTP_201_CREATED)
-def create_exercise(exercise: ExerciseCreate):
+def create_exercise(exercise: ExerciseCreate, user_id: str = Depends(get_current_user_id)):
     name = exercise.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Название упражнения не может быть пустым")
@@ -2848,7 +2900,7 @@ def send_telegram_workout_summary(cursor, workout_id: int, chat_id: Optional[int
                     webapp_url = u
 
         import urllib.request
-        pwa_url = f"{webapp_url.rstrip('/')}/?tg_id={target_chat_id}"
+        pwa_url = f"{webapp_url.rstrip('/')}/?auth={make_session_token_for_chat(target_chat_id)}"
         send_payload = json.dumps({
             "chat_id": target_chat_id,
             "text": msg_text,
@@ -2882,6 +2934,7 @@ def finish_workout(
 ):
     with get_db() as conn:
         cursor = conn.cursor()
+        ensure_workout_owner(cursor, workout_id, user_id)
         cursor.execute("SELECT id, user_id, title, start_time, notes FROM workouts WHERE id = ?;", (workout_id,))
         row = cursor.fetchone()
         if not row:
@@ -3028,6 +3081,7 @@ def swap_workout_exercise(
 ):
     with get_db() as conn:
         cursor = conn.cursor()
+        ensure_workout_owner(cursor, workout_id, user_id)
         cursor.execute("SELECT id, notes FROM workouts WHERE id = ? AND end_time IS NULL;", (workout_id,))
         row = cursor.fetchone()
         if not row:
@@ -3192,9 +3246,10 @@ def sync_workouts(
         return {"status": "ok", "synced_count": synced_count}
 
 @app.get("/api/workouts/{workout_id}", response_model=WorkoutDetailResponse)
-def get_workout_detail(workout_id: int):
+def get_workout_detail(workout_id: int, user_id: str = Depends(get_current_user_id)):
     with get_db() as conn:
         cursor = conn.cursor()
+        ensure_workout_owner(cursor, workout_id, user_id)
         cursor.execute("SELECT id, title, start_time, end_time, notes FROM workouts WHERE id = ?;", (workout_id,))
         w_row = cursor.fetchone()
         if not row_exists(w_row):
@@ -3226,12 +3281,10 @@ def row_exists(row):
 # --- SETS ENDPOINTS ---
 
 @app.post("/api/workouts/{workout_id}/sets", response_model=WorkoutSetResponse, status_code=status.HTTP_201_CREATED)
-def add_workout_set(workout_id: int, payload: WorkoutSetCreate):
+def add_workout_set(workout_id: int, payload: WorkoutSetCreate, user_id: str = Depends(get_current_user_id)):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM workouts WHERE id = ?;", (workout_id,))
-        if not cursor.fetchone():
-            raise HTTPException(status_code=404, detail="Тренировка не найдена")
+        ensure_workout_owner(cursor, workout_id, user_id)
 
         cursor.execute("SELECT name FROM exercises WHERE id = ?;", (payload.exercise_id,))
         ex_row = cursor.fetchone()
@@ -3270,7 +3323,7 @@ def add_workout_set(workout_id: int, payload: WorkoutSetCreate):
         }
 
 @app.put("/api/sets/{set_id}", response_model=WorkoutSetResponse)
-def update_workout_set(set_id: int, payload: WorkoutSetUpdate):
+def update_workout_set(set_id: int, payload: WorkoutSetUpdate, user_id: str = Depends(get_current_user_id)):
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
@@ -3283,6 +3336,7 @@ def update_workout_set(set_id: int, payload: WorkoutSetUpdate):
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Подход не найден")
+        ensure_workout_owner(cursor, row["workout_id"], user_id)
 
         new_weight = payload.weight if payload.weight is not None else row["weight"]
         new_reps = payload.reps if payload.reps is not None else row["reps"]
@@ -3308,9 +3362,14 @@ def update_workout_set(set_id: int, payload: WorkoutSetUpdate):
         }
 
 @app.delete("/api/sets/{set_id}")
-def delete_workout_set(set_id: int):
+def delete_workout_set(set_id: int, user_id: str = Depends(get_current_user_id)):
     with get_db() as conn:
         cursor = conn.cursor()
+        cursor.execute("SELECT workout_id FROM workout_sets WHERE id = ?;", (set_id,))
+        set_row = cursor.fetchone()
+        if not set_row:
+            raise HTTPException(status_code=404, detail="Подход не найден")
+        ensure_workout_owner(cursor, set_row["workout_id"], user_id)
         cursor.execute("DELETE FROM workout_sets WHERE id = ?;", (set_id,))
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="Подход не найден")
@@ -3324,6 +3383,7 @@ def delete_workout(
     """Permanently deletes a workout and its sets, and records in deleted_workouts to prevent auto-re-seeding."""
     with get_db() as conn:
         cursor = conn.cursor()
+        ensure_workout_owner(cursor, workout_id, user_id)
         cursor.execute("SELECT id, user_id, start_time FROM workouts WHERE id = ?;", (workout_id,))
         row = cursor.fetchone()
         if not row:
@@ -3430,7 +3490,7 @@ def _send_telegram_rest_push_sync(chat_id: int, duration_seconds: int, exercise_
 
         if webapp_url:
             clean_url = webapp_url.rstrip("/")
-            pwa_url = f"{clean_url}/?tg_id={chat_id}"
+            pwa_url = f"{clean_url}/?auth={make_session_token_for_chat(chat_id)}"
             payload["reply_markup"] = {
                 "inline_keyboard": [
                     [
@@ -5111,7 +5171,7 @@ def get_nutrition_foods_catalog(q: Optional[str] = None):
     return matches[:25]
 
 @app.post("/api/nutrition/estimate-text")
-def estimate_meal_text(payload: TextMealEstimateRequest):
+def estimate_meal_text(payload: TextMealEstimateRequest, user_id: str = Depends(get_current_user_id)):
     """
     Estimates KBJU and portion size from a natural language meal description
     using Gemini AI with fallback to database matching.
@@ -5222,6 +5282,7 @@ def estimate_meal_text(payload: TextMealEstimateRequest):
 
 class HealthSyncRequest(BaseModel):
     user_id: Optional[str] = None
+    token: Optional[str] = None
     steps: Optional[Union[int, float, str]] = None
     sleep_hours: Optional[Union[int, float, str]] = None
     sleep: Optional[Union[int, float, str]] = None
@@ -5262,15 +5323,23 @@ async def sync_health_metrics(
         except Exception:
             pass
 
-    print(f"[HEALTH SYNC] From {request.client.host if request.client else 'unknown'}: params={dict(request.query_params)}, body={body_data}")
+    _safe_params = {k: v for k, v in request.query_params.items() if k != "token"}
+    _safe_body = {k: v for k, v in body_data.items() if k != "token"}
+    print(f"[HEALTH SYNC] From {request.client.host if request.client else 'unknown'}: params={_safe_params}, body={_safe_body}")
 
-    # Resolve user_id: body > query param > header > default
-    uid = (
-        body_data.get("user_id") or 
-        user_id or 
-        request.headers.get("x-telegram-user-id") or 
-        "591306946"
-    )
+    # Resolve user_id: proven identity (initData / session token, incl. "token" in body) first
+    uid = resolve_authenticated_user_id(request)
+    if not uid and body_data.get("token"):
+        uid = verify_session_token(str(body_data.get("token")))
+    if not uid:
+        if auth_required():
+            raise HTTPException(status_code=401, detail="Нужен token: скопируйте ссылку для Shortcuts в приложении")
+        uid = (
+            body_data.get("user_id") or
+            user_id or
+            request.headers.get("x-telegram-user-id") or
+            "591306946"
+        )
     uid = str(uid).strip()
 
     # Resolve target date
