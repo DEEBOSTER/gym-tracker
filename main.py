@@ -5500,17 +5500,24 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/")
-def serve_index():
+def serve_index(auth: Optional[str] = None):
     index_path = os.path.join(STATIC_DIR, "index.html")
+    no_cache = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0"
+    }
     if os.path.exists(index_path):
-        return FileResponse(
-            index_path,
-            headers={
-                "Cache-Control": "no-cache, no-store, must-revalidate",
-                "Pragma": "no-cache",
-                "Expires": "0"
-            }
-        )
+        if auth and verify_session_token(auth):
+            # iOS reads the manifest once, at page load: link the personal one (start_url carries the token)
+            # right in the HTML so "Add to Home Screen" creates an app that is already signed in.
+            from fastapi.responses import HTMLResponse
+            with open(index_path, "r", encoding="utf-8") as f:
+                page = f.read()
+            personal = "/manifest.json?auth=" + urllib.parse.quote(auth, safe="")
+            page = page.replace('<link rel="manifest" href="/manifest.json">', f'<link rel="manifest" href="{personal}">', 1)
+            return HTMLResponse(page, headers=no_cache)
+        return FileResponse(index_path, headers=no_cache)
     return {"message": "GymTracker PWA Backend Running"}
 
 @app.get("/manifest.json")

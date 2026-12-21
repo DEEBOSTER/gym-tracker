@@ -1,8 +1,5 @@
-const CACHE_NAME = 'gymtracker-v87';
+const CACHE_NAME = 'gymtracker-v88';
 const ASSETS_TO_CACHE = [
-  '/',
-  '/manifest.json',
-  '/static/manifest.json',
   '/static/icon.svg',
   '/static/app-icon.png',
   '/static/app-icon-192.png',
@@ -87,6 +84,12 @@ self.addEventListener('notificationclick', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
+
+  // 0. Never cache the manifest: it can be personal (start_url carries the sign-in token)
+  if (url.pathname === '/manifest.json' || url.pathname === '/static/manifest.json') {
+    event.respondWith(fetch(event.request));
+    return;
+  }
 
   // 1. Network-only for API requests
   if (url.pathname.startsWith('/api/')) {
