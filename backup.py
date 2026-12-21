@@ -116,8 +116,8 @@ def send_backup(reason: str = "manual", force: bool = False) -> bool:
             if not force and digest == _last_sent_hash:
                 return False
             packed = gzip.compress(raw)
-            stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-            caption = f"💾 Бэкап базы GymTracker ({reason}), {stamp}\n{_db_summary(raw)}\n{BACKUP_MARKER}"
+            # No time in the caption: the server runs in UTC, and Telegram already shows the message time
+            caption = f"💾 Бэкап базы GymTracker ({reason})\n{_db_summary(raw)}\n{BACKUP_MARKER}"
 
             boundary = uuid.uuid4().hex
             parts = []

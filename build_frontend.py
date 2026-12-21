@@ -25,11 +25,12 @@ BUILD = os.path.join(STATIC, "build")
 
 
 def source_hashes():
-    """Must match main.py's _frontend_source_hashes()."""
+    """Must match main.py's _frontend_source_hashes(). Line endings are ignored: git on Windows
+    checks files out with CRLF, Render (Linux) with LF."""
     with open(os.path.join(STATIC, "app.js"), "rb") as f:
-        app_js = f.read()
+        app_js = f.read().replace(b"\r\n", b"\n")
     with open(os.path.join(STATIC, "index.html"), "rb") as f:
-        index_html = re.sub(rb"\?v=\d+", b"", f.read())
+        index_html = re.sub(rb"\?v=\d+", b"", f.read().replace(b"\r\n", b"\n"))
     js_sha = hashlib.sha256(app_js).hexdigest()
     css_sha = hashlib.sha256(app_js + b"\0" + index_html).hexdigest()
     return js_sha, css_sha

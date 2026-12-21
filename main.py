@@ -5530,9 +5530,9 @@ def _frontend_source_hashes():
     import hashlib
     import re as _re
     with open(os.path.join(STATIC_DIR, "app.js"), "rb") as f:
-        app_js = f.read()
+        app_js = f.read().replace(b"\r\n", b"\n")
     with open(os.path.join(STATIC_DIR, "index.html"), "rb") as f:
-        index_html = _re.sub(rb"\?v=\d+", b"", f.read())
+        index_html = _re.sub(rb"\?v=\d+", b"", f.read().replace(b"\r\n", b"\n"))
     return hashlib.sha256(app_js).hexdigest(), hashlib.sha256(app_js + b"\0" + index_html).hexdigest()
 
 
